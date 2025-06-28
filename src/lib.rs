@@ -5,6 +5,7 @@ pub use crate::errors::VadError;
 use anyhow::{bail, Context, Result};
 use ndarray::{Array1, Array2, Array3, ArrayBase, Ix1, Ix3, OwnedRepr};
 use ort::session::{builder::GraphOptimizationLevel, Session};
+use ort::value::Value;
 use std::fmt;
 use std::ops::Range;
 use std::path::Path;
@@ -236,28 +237,20 @@ impl VadSession {
         let samples = input.len();
         let audio_tensor = Array2::from_shape_vec((1, samples), input)?;
         let mut result = self.model.run(ort::inputs![
-            audio_tensor.view(),
-            self.sample_rate_tensor.view(),
-            self.h_tensor.view(),
-            self.c_tensor.view()
-        ]?)?;
+            Value::from_array(audio_tensor)?,
+            Value::from_array(self.sample_rate_tensor.clone())?,
+            Value::from_array(self.h_tensor.clone())?,
+            Value::from_array(self.c_tensor.clone())?,
+        ])?;
 
         // Update internal state tensors.
-        self.h_tensor = result
-            .get("hn")
-            .unwrap()
-            .try_extract_tensor::<f32>()?
-            .to_owned()
-            .into_shape_with_order((2, 1, 64))
+        let (_h_shape, h_data) = result.get("hn").unwrap().try_extract_tensor::<f32>()?;
+        self.h_tensor = Array3::from_shape_vec((2, 1, 64), h_data.to_vec())
             .context("Shape mismatch for h_tensor")?;
 
-        self.c_tensor = result
-            .get("cn")
-            .unwrap()
-            .try_extract_tensor::<f32>()?
-            .to_owned()
-            .into_shape_with_order((2, 1, 64))
-            .context("Shape mismatch for h_tensor")?;
+        let (_c_shape, c_data) = result.get("cn").unwrap().try_extract_tensor::<f32>()?;
+        self.c_tensor = Array3::from_shape_vec((2, 1, 64), c_data.to_vec())
+            .context("Shape mismatch for c_tensor")?;
 
         let prob_tensor = result.remove("output").unwrap();
         Ok(prob_tensor)
@@ -275,7 +268,8 @@ impl VadSession {
 
         let result = self.forward(audio_frame)?;
 
-        let prob = *result.try_extract_tensor::<f32>().unwrap().first().unwrap();
+        let (_prob_shape, prob_data) = result.try_extract_tensor::<f32>().unwrap();
+        let prob = prob_data[0];
 
         let mut vad_change = None;
 
